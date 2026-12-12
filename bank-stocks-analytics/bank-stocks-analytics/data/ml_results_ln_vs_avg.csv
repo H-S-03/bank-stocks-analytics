@@ -1,0 +1,13 @@
+Target,Method,Model,n,CV Accuracy,CV AUC,Unseen-bank Accuracy,Baseline
+Z,LN,Logistic Regression,58,0.889,0.977,0.862,0.586
+Z,LN,Decision Tree,58,0.849,0.927,0.828,0.586
+Z,LN,Random Forest,58,0.901,0.971,0.879,0.586
+Z,Avg,Logistic Regression,58,0.887,0.974,0.862,0.586
+Z,Avg,Decision Tree,58,0.849,0.927,0.828,0.586
+Z,Avg,Random Forest,58,0.901,0.971,0.879,0.586
+MCap,LN,Logistic Regression,58,0.844,0.889,0.793,0.638
+MCap,LN,Decision Tree,58,0.758,0.771,0.672,0.638
+MCap,LN,Random Forest,58,0.826,0.896,0.81,0.638
+MCap,Avg,Logistic Regression,58,0.851,0.895,0.793,0.638
+MCap,Avg,Decision Tree,58,0.758,0.772,0.672,0.638
+MCap,Avg,Random Forest,58,0.83,0.9,0.81,0.638
