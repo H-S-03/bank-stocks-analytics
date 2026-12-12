@@ -50,3 +50,7 @@ The Colab notebook is `notebooks/Himesh_FA_Portfolio_Analysis.ipynb`. The app re
 | `algo_backtest_results.csv` | Algo section | Algo trading (notebook expander) |
 | `portfolio_stats_LN/Avg.csv`, `portfolio_weights_LN/Avg.csv` | Portfolio section | Portfolio optimisation (notebook expander) |
 | `scorecard.csv` | Scorecard section | Scorecard (fundamentals column, notebook expander) |
+
+## Bank view
+
+The **Bank view (pick a bank)** page shows one bank at a time: price and risk, lag-model coefficients, algo results, portfolio weights, fundamentals and scorecard rank. The Lag model page also has a *Banks to show* filter.

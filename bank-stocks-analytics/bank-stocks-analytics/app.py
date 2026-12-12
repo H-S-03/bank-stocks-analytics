@@ -229,7 +229,7 @@ COST_ZERO = 0.0
 # ----------------------------------------------------------------------------------------------
 page = st.sidebar.radio(
     "Page",
-    ["Overview", "As-Is market view", "Portfolio optimisation", "Economic events",
+    ["Overview", "Bank view (pick a bank)", "As-Is market view", "Portfolio optimisation", "Economic events",
      "Lag model (short vs long run)", "Algo trading", "Scorecard & recommendation", "Fundamentals & ML", "Portfolio analytics (10 stocks)"],
 )
 st.sidebar.markdown("---")
@@ -274,6 +274,114 @@ if page == "Overview":
     st.subheader("Rebased prices (start = 100)")
     st.plotly_chart(px.line(px_all / px_all.iloc[0] * 100).update_layout(yaxis_title="Index", legend_title=""),
                     width="stretch")
+
+elif page == "Bank view (pick a bank)":
+    st.title("Bank view: pick a bank, see all its numbers")
+    bank = st.selectbox("Choose a bank", BANKS)
+    rf = st.sidebar.number_input("Risk-free rate", 0.0, 0.15, 0.065, 0.005, format="%.3f")
+    p_b = px_all[bank]
+    r_b = p_b.pct_change().dropna()
+    c = st.columns(5)
+    c[0].metric("Last close", f"{p_b.iloc[-1]:,.2f}")
+    c[1].metric("Annual return", f"{r_b.mean() * TD:.1%}")
+    c[2].metric("Annual volatility", f"{r_b.std() * np.sqrt(TD):.1%}")
+    c[3].metric("Sharpe ratio", f"{(r_b.mean() * TD - rf) / (r_b.std() * np.sqrt(TD)):.2f}")
+    c[4].metric("Max drawdown", f"{max_drawdown(r_b):.1%}")
+    st.caption(f"Price history in use: {p_b.index[0].date()} to {p_b.index[-1].date()} (change it with the sidebar toggle).")
+    t1, t2, t3, t4, t5 = st.tabs(["Price and risk", "Lag model", "Algo trading", "Portfolio weight", "Fundamentals and rank"])
+
+    with t1:
+        ma = st.slider("Moving average (days)", 5, 200, 50, key="bv_ma")
+        fig = go.Figure()
+        fig.add_scatter(x=p_b.index, y=p_b, name="Close")
+        fig.add_scatter(x=p_b.index, y=p_b.rolling(ma).mean(), name=f"MA{ma}")
+        fig.update_layout(title=f"{bank}: price")
+        st.plotly_chart(fig, width="stretch")
+        dd = (1 + r_b).cumprod() / (1 + r_b).cumprod().cummax() - 1
+        st.plotly_chart(px.area(dd, title=f"{bank}: drawdown from previous peak").update_layout(showlegend=False, yaxis_tickformat=".0%",
+                                                                                              yaxis_title="", xaxis_title=""), width="stretch")
+        cr = px_all.pct_change().dropna().corr()[bank].drop(bank).sort_values(ascending=False)
+        st.markdown("**Correlation of daily returns with the other banks**")
+        st.dataframe(cr.to_frame("Correlation").style.format("{:.2f}"), width="stretch")
+
+    with t2:
+        dlm, kk, lags, exact = load_dlm()
+        if not exact:
+            st.warning("Lag-model results for the full history have not been added yet, so these are the Jan 2021 onward results.")
+        d = dlm.loc[bank]
+        rows = []
+        for v in ["NiftyBank", "USDINR", "Crude", "IndiaVIX"]:
+            jc = [x for x in dlm.columns if x.startswith(f"{v} lags") and x.endswith("joint p")]
+            kv = kk[(kk["Bank"] == bank) & (kk["Variable"] == v)]
+            rows.append({"Variable": v, "Short-run effect": d[f"{v} short-run"], "Long-run effect": d[f"{v} long-run"],
+                         "Long-run p-value": d[f"{v} LR p"],
+                         "Significant (5%)": "Yes" if d[f"{v} LR p"] < 0.05 else "No",
+                         "Lags 1+ joint p": d[jc[0]] if jc else np.nan,
+                         "Koyck lambda": kv["lambda"].iloc[0] if len(kv) else np.nan,
+                         "Mean lag (days)": kv["Mean lag (days)"].iloc[0] if len(kv) else np.nan})
+        st.dataframe(pd.DataFrame(rows).set_index("Variable").style.format(
+            {"Short-run effect": "{:.3f}", "Long-run effect": "{:.3f}", "Long-run p-value": "{:.4f}", "Lags 1+ joint p": "{:.4f}",
+             "Koyck lambda": "{:.3f}", "Mean lag (days)": "{:.2f}"}, na_rep="-"), width="stretch")
+        st.caption(f"Best lag by BIC: {int(d['Best lag (BIC)'])}" +
+                   (f", by AIC: {int(d['Best lag (AIC)'])}" if "Best lag (AIC)" in dlm.columns else "") +
+                   f". Adjusted R-squared: {d['Adj R2']:.3f}. A dash means the value does not exist (for example no mean lag when lambda is not between 0 and 1).")
+        if lags is not None:
+            lv = st.selectbox("Show lag-by-lag effect of", ["USDINR", "Crude", "IndiaVIX"], key="bv_lagvar")
+            ls = lags[(lags["Bank"] == bank) & (lags["Variable"] == lv)]
+            st.plotly_chart(px.bar(ls, x="Lag", y="Coef", title=f"{bank}: effect of {lv} by lag (days)",
+                                   color=np.where(ls["p-value"] < 0.05, "Significant (5%)", "Not significant"),
+                                   color_discrete_map={"Significant (5%)": "#b71c1c", "Not significant": "#9aa5b1"}).update_layout(legend_title=""),
+                            width="stretch")
+
+    with t3:
+        res_b, _ = backtest(10, 26, 0.001, "2023-12-29", rf, FULL)
+        tr_b = res_b[(res_b.Bank == bank) & (res_b.Period == "Train") & (res_b.Strategy != "Buy & hold")].sort_values("Sharpe", ascending=False)
+        te_b = res_b[(res_b.Bank == bank) & (res_b.Period == "Test")].set_index("Strategy")
+        pick_b = tr_b.iloc[0]["Strategy"]
+        st.markdown(f"**Best strategy on train data (to Dec 2023): {pick_b}.** Test Sharpe {te_b.loc[pick_b, 'Sharpe']:.2f} "
+                    f"versus buy & hold {te_b.loc['Buy & hold', 'Sharpe']:.2f}.")
+        st.dataframe(te_b[["CAGR", "Vol", "Sharpe", "MaxDD", "Trades", "Win rate"]].style.format(
+            {"CAGR": "{:.1%}", "Vol": "{:.1%}", "Sharpe": "{:.2f}", "MaxDD": "{:.1%}", "Trades": "{:.0f}", "Win rate": "{:.0%}"}), width="stretch")
+        st.caption("Live back-test, test period only (MA 10/26, 0.1% cost). Open the Algo trading page to change the parameters.")
+        if (DATA / "algo_backtest_results.csv").exists():
+            ab = load_csv("algo_backtest_results.csv", index_col=0)
+            ab = ab[(ab.Bank == bank) & (ab.Period == "Out-of-sample")].drop(columns=["Bank", "Period"]).set_index("Strategy")
+            st.markdown("**Colab notebook back-test (out-of-sample)**")
+            st.dataframe(ab.style.format({"CAGR": "{:.1%}", "Vol": "{:.1%}", "Sharpe": "{:.2f}", "Max DD": "{:.1%}", "Trades": "{:.0f}", "Win rate": "{:.0%}"}),
+                         width="stretch")
+
+    with t4:
+        r_all_b = px_all.pct_change().dropna()
+        ew_b, mv_b, ms_b, _ = optimise(r_all_b.mean().values * TD, r_all_b.cov().values * TD, rf, 1.0)
+        i = BANKS.index(bank)
+        a, b2, c2 = st.columns(3)
+        a.metric("Equal-weight portfolio", f"{ew_b[i]:.1%}")
+        b2.metric("Min-variance portfolio", f"{mv_b[i]:.1%}")
+        c2.metric("Max-Sharpe portfolio", f"{ms_b[i]:.1%}")
+        wb = pd.DataFrame({"Min variance": mv_b, "Max Sharpe": ms_b}, index=BANKS)
+        st.plotly_chart(px.bar(wb, barmode="group", title="Weights of all six banks (selected bank highlighted in the table below)")
+                        .update_layout(yaxis_tickformat=".0%", legend_title="", xaxis_title=""), width="stretch")
+        st.dataframe(wb.loc[[bank]].style.format("{:.1%}"), width="stretch")
+        st.caption("Long-only, no weight cap, average returns, whole selected price history. A weight of 0% means the optimiser leaves the bank out.")
+
+    with t5:
+        ann_b = load_csv("bank_annual_with_outcomes.csv")
+        ab_ = ann_b[ann_b.Bank == bank]
+        metric_b = st.selectbox("Metric over the years", ["Comp_Z", "ROA", "ROE", "NIM", "GNPA", "NNPA", "CRAR", "Cost-to-Income", "P/B"], key="bv_metric")
+        peer = ann_b.groupby("FY_End")[metric_b].mean().rename("Average of all banks")
+        figf = go.Figure()
+        figf.add_scatter(x=ab_["FY_End"], y=ab_[metric_b], name=bank, mode="lines+markers")
+        figf.add_scatter(x=peer.index, y=peer, name="Average of all banks", mode="lines", line=dict(dash="dash"))
+        figf.update_layout(title=f"{bank}: {metric_b}")
+        st.plotly_chart(figf, width="stretch")
+        last = ab_.iloc[-1]
+        st.markdown(f"**Latest year ({last['Fiscal Year']})**")
+        st.dataframe(last[["Total Assets", "Net Profit", "ROA", "ROE", "NIM", "GNPA", "NNPA", "CRAR", "P/B", "Comp_Z", "Target"]]
+                     .astype(float).round(3).to_frame("Value"), width="stretch")
+        nbsc_b = load_csv("scorecard.csv", index_col=0).sort_values("Overall rank score (lower = better)")
+        rank_b = list(nbsc_b.index).index(bank) + 1
+        st.markdown(f"**Notebook scorecard rank: {rank_b} of {len(nbsc_b)}** (score {nbsc_b.loc[bank, 'Overall rank score (lower = better)']:.2f}). "
+                    "Open the Scorecard page for the live version with adjustable weights.")
 
 # ==============================================================================================
 # 2. As-Is
@@ -472,22 +580,24 @@ elif page == "Lag model (short vs long run)":
             "**long-run effect** = sum of all lag coefficients. The Koyck model gives lambda and the mean lag.")
     st.caption(f"Estimation period: {'Jul 2017 onward' if FULL and exact else 'Jan 2021 onward'}.")
     var = st.selectbox("Variable", ["NiftyBank", "USDINR", "Crude", "IndiaVIX"])
+    banks_sel = st.multiselect("Banks to show", list(dlm.index), default=list(dlm.index)) or list(dlm.index)
+    dlm_v = dlm.loc[banks_sel]
     sr, lr, pv = f"{var} short-run", f"{var} long-run", f"{var} LR p"
     jp = [c for c in dlm.columns if c.startswith(f"{var} lags") and c.endswith("joint p")]
     base_cols = [c for c in ["Best lag (BIC)", "Best lag (AIC)", "Adj R2"] if c in dlm.columns]
-    show = dlm[base_cols + [sr, lr, pv] + jp].copy()
+    show = dlm_v[base_cols + [sr, lr, pv] + jp].copy()
     show["Long-run significant (5%)"] = np.where(show[pv] < 0.05, "Yes", "No")
     if jp:
         show["Lagged effects (1+) significant"] = np.where(show[jp[0]] < 0.05, "Yes", "No")
     fmt = {"Adj R2": "{:.3f}", sr: "{:.3f}", lr: "{:.3f}", pv: "{:.4f}", **{c: "{:.4f}" for c in jp}}
     st.dataframe(show.style.format(fmt), width="stretch")
     fig = go.Figure()
-    fig.add_bar(x=dlm.index, y=dlm[sr], name="Short-run")
-    fig.add_bar(x=dlm.index, y=dlm[lr], name="Long-run")
+    fig.add_bar(x=dlm_v.index, y=dlm_v[sr], name="Short-run")
+    fig.add_bar(x=dlm_v.index, y=dlm_v[lr], name="Long-run")
     fig.update_layout(barmode="group", title=f"Sensitivity of each bank to {var}", yaxis_title="Coefficient")
     st.plotly_chart(fig, width="stretch")
     if lags is not None and var != "NiftyBank":
-        bank_sel = st.selectbox("Bank for lag structure", list(dlm.index))
+        bank_sel = st.selectbox("Bank for lag structure", banks_sel)
         ls = lags[(lags["Bank"] == bank_sel) & (lags["Variable"] == var)]
         fig2 = px.bar(ls, x="Lag", y="Coef", title=f"{bank_sel}: effect of {var} by lag (days)",
                       color=np.where(ls["p-value"] < 0.05, "Significant (5%)", "Not significant"),
@@ -528,14 +638,14 @@ elif page == "Lag model (short vs long run)":
             for t_ in pts:
                 st.markdown("- " + t_)
     st.subheader(f"Koyck model ({var})")
-    k = kk[kk["Variable"] == var].set_index("Bank").drop(columns="Variable")
+    k = kk[(kk["Variable"] == var) & (kk["Bank"].isin(banks_sel))].set_index("Bank").drop(columns="Variable")
     st.dataframe(k.style.format("{:.3f}"), width="stretch")
     st.caption("Lambda is the weight on yesterday's return. A mean lag exists only when 0 < lambda < 1; "
                "a lambda near zero (or negative) means the effect is felt on the same day. "
                "A beta above 1 on Nifty Bank would mean the bank amplifies index moves.")
     pcols = [c for c in dlm.columns if c.endswith("LR p")]
     st.subheader("Significance of long-run effects (p-values)")
-    st.dataframe(dlm[pcols].style.format("{:.4f}").map(lambda v: "background-color: #c8e6c9" if v < 0.05 else ""), width="stretch")
+    st.dataframe(dlm_v[pcols].style.format("{:.4f}").map(lambda v: "background-color: #c8e6c9" if v < 0.05 else ""), width="stretch")
 
 # ==============================================================================================
 # 6. Algo trading
