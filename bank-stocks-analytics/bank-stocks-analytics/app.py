@@ -230,7 +230,7 @@ COST_ZERO = 0.0
 page = st.sidebar.radio(
     "Page",
     ["Overview", "As-Is market view", "Portfolio optimisation", "Economic events",
-     "Lag model (short vs long run)", "Algo trading", "Scorecard & recommendation", "Fundamentals & ML"],
+     "Lag model (short vs long run)", "Algo trading", "Scorecard & recommendation", "Fundamentals & ML", "Portfolio analytics (10 stocks)"],
 )
 st.sidebar.markdown("---")
 st.sidebar.caption("Financial Analytics | SBM-NMIMS | Group 3")
@@ -240,6 +240,8 @@ st.sidebar.markdown("**Group members**  \nHarshita Jain  \nHimesh Singhi  \nPrey
 _NOTE = {
     "Fundamentals & ML": "This page uses annual (financial-year) bank data, which does not depend on the daily price history. "
                          "The price-history toggle does not change it.",
+    "Portfolio analytics (10 stocks)": "This page uses its own monthly price data (Aug 2021 to Jul 2026) for 10 large-cap stocks. "
+                                       "The price-history toggle does not change it.",
 }
 if FULL and page in _NOTE:
     st.info(_NOTE[page])
@@ -369,6 +371,22 @@ elif page == "Portfolio optimisation":
     st.caption(f"Diversification: individual bank volatilities range {own.min():.1%} to {own.max():.1%}; the minimum-variance "
                f"portfolio has {ptab.loc['Min variance', 'Volatility']:.1%}.")
 
+    if (DATA / "portfolio_stats_LN.csv").exists():
+        with st.expander("Colab notebook results (daily data, Jan 2021 onward): LN vs average returns"):
+            st.caption("These are the numbers saved by the Part B notebook (risk-free rate 6.5%, no weight cap). "
+                       "They match this page when 'Project period', no cap and the same method are selected.")
+            for m_, nm_ in [("LN", "Log (LN) returns"), ("Avg", "Average (simple) returns")]:
+                if (DATA / f"portfolio_stats_{m_}.csv").exists():
+                    st.markdown(f"**{nm_}**")
+                    a_, b_ = st.columns([3, 2])
+                    ps_ = load_csv(f"portfolio_stats_{m_}.csv", index_col=0)
+                    a_.dataframe(ps_.style.format("{:.2%}", subset=[c for c in ps_.columns if c != "Sharpe"]).format("{:.2f}", subset=["Sharpe"]),
+                                 width="stretch")
+                    ws_ = load_csv(f"portfolio_weights_{m_}.csv", index_col=0)
+                    b_.dataframe(ws_.style.format("{:.1%}"), width="stretch")
+            st.caption("Average returns give a higher Sharpe than LN returns because arithmetic means of volatile stocks are larger than "
+                       "log means (volatility drag). Federal Bank gets the largest max-Sharpe weight under both methods.")
+
     st.subheader("Out-of-sample check: do optimised weights hold up?")
     st.caption("Weights are estimated on the data up to the split date and then judged on the data after it. "
                "A big gap between in-sample and out-of-sample Sharpe means the optimiser over-fitted history.")
@@ -476,6 +494,39 @@ elif page == "Lag model (short vs long run)":
                       color_discrete_map={"Significant (5%)": "#b71c1c", "Not significant": "#9aa5b1"})
         fig2.update_layout(legend_title="")
         st.plotly_chart(fig2, width="stretch")
+    if new_model:
+        with st.expander("Key findings (auto-written from the results for this period)", expanded=True):
+            n, h = len(dlm), int(dlm["Horizon (lags)"].iloc[0])
+            nb = dlm["NiftyBank long-run"]
+            pts = [f"**Market control:** Nifty Bank dominates. Long-run beta runs from {nb.min():.2f} ({nb.idxmin()}) to {nb.max():.2f} "
+                   f"({nb.idxmax()}), significant for {int((dlm['NiftyBank LR p'] < 0.05).sum())} of {n} banks."]
+            pts.append(f"**Lag length:** BIC picks lag 0 for {int((dlm['Best lag (BIC)'] == 0).sum())} of {n} banks; "
+                       f"AIC picks a lag above 0 for {int((dlm['Best lag (AIC)'] > 0).sum())}. Once the same-day index move is controlled, "
+                       "little extra lagged information is needed.")
+            joint_hits = []
+            for v_, nm_ in [("USDINR", "USD/INR"), ("Crude", "Crude"), ("IndiaVIX", "India VIX")]:
+                sig = dlm.index[dlm[f"{v_} LR p"] < 0.05]
+                if len(sig):
+                    txt = ", ".join(f"{b} ({'+' if dlm.loc[b, f'{v_} long-run'] > 0 else '-'})" for b in sig)
+                    pts.append(f"**{nm_}:** significant long-run effect for {txt}.")
+                else:
+                    pts.append(f"**{nm_}:** no bank shows a significant long-run effect.")
+                jc = f"{v_} lags 1-{h} joint p"
+                if jc in dlm.columns:
+                    joint_hits += [f"{b} / {nm_} (p={dlm.loc[b, jc]:.3f})" for b in dlm.index[dlm[jc] < 0.05]]
+            pairs = n * 3
+            pts.append(f"**Do lags 1-{h} matter?** {len(joint_hits)} of {pairs} bank-variable pairs pass the joint test at 5%"
+                       f"{': ' + '; '.join(joint_hits) if joint_hits else ''}. About {pairs * 0.05:.1f} would pass by chance alone, "
+                       "so the evidence for delayed effects is weak.")
+            kn = kk[kk["Variable"] == "NiftyBank"].set_index("Bank")
+            pos = kn[(kn["lambda"] > 0) & (kn["lambda"] < 1)]
+            pts.append(f"**Koyck:** lambda is between 0 and 1 for {len(pos)} of {n} banks"
+                       f"{' (mean lag ' + ', '.join(f'{b}: {m:.2f} d' for b, m in pos['Mean lag (days)'].items()) + ')' if len(pos) else ''}; "
+                       "for the rest it is zero or negative, so there is no meaningful carry-over.")
+            pts.append("**Reading:** news in USD/INR, crude and volatility is priced into these bank stocks the same day. "
+                       "Short-run and long-run effects are therefore close, which is consistent with efficient daily pricing.")
+            for t_ in pts:
+                st.markdown("- " + t_)
     st.subheader(f"Koyck model ({var})")
     k = kk[kk["Variable"] == var].set_index("Bank").drop(columns="Variable")
     st.dataframe(k.style.format("{:.3f}"), width="stretch")
@@ -542,6 +593,28 @@ elif page == "Algo trading":
     fig.add_vline(x=pd.Timestamp(train_end), line_dash="dash", annotation_text="train | test")
     fig.update_layout(title=f"{bank}: price and moving averages")
     st.plotly_chart(fig, width="stretch")
+    if (DATA / "algo_backtest_results.csv").exists():
+        with st.expander("Colab notebook back-test (the numbers saved by the Part B notebook)"):
+            ab = load_csv("algo_backtest_results.csv", index_col=0)
+            per = st.radio("Period", ["Out-of-sample", "Full"], horizontal=True, key="nb_period")
+            piv = ab[ab.Period == per].pivot(index="Bank", columns="Strategy", values="Sharpe")
+            piv = piv[[c for c in ["MA crossover", "RSI", "MACD", "MA + RSI", "Buy & hold"] if c in piv.columns]]
+            st.markdown(f"**Sharpe ratio, {per.lower()} period**")
+            st.dataframe(piv.style.format("{:.2f}").highlight_max(axis=1, color="#c8e6c9"), width="stretch")
+            long_ = piv.reset_index().melt(id_vars="Bank", var_name="Strategy", value_name="Sharpe")
+            st.plotly_chart(px.bar(long_, x="Bank", y="Sharpe", color="Strategy", barmode="group",
+                                   title=f"Notebook back-test: Sharpe by strategy ({per.lower()})").update_layout(legend_title=""),
+                            width="stretch")
+            rule = piv.drop(columns="Buy & hold")
+            beat = pd.DataFrame({"Best rule": rule.idxmax(axis=1), "Rule Sharpe": rule.max(axis=1),
+                                 "Buy & hold Sharpe": piv["Buy & hold"]})
+            beat["Beats buy & hold?"] = np.where(beat["Rule Sharpe"] > beat["Buy & hold Sharpe"], "Yes", "No")
+            st.dataframe(beat.style.format({"Rule Sharpe": "{:.2f}", "Buy & hold Sharpe": "{:.2f}"}), width="stretch")
+            st.caption(f"Here the best rule is picked by looking at the {per.lower()} results themselves, which flatters the rules. "
+                       "The live table above picks on train data only. Both agree that buy & hold wins for most banks.")
+            st.dataframe(ab[ab.Period == per].drop(columns="Period").set_index(["Bank", "Strategy"])
+                         .style.format({"CAGR": "{:.1%}", "Vol": "{:.1%}", "Sharpe": "{:.2f}", "Max DD": "{:.1%}",
+                                        "Trades": "{:.0f}", "Win rate": "{:.0%}"}), width="stretch")
     st.caption("Limits: long-only, fixed parameters, no slippage or market-impact model, one market regime. "
                "Try setting the transaction cost to 0 in the sidebar to see how much costs matter.")
 
@@ -596,6 +669,11 @@ elif page == "Scorecard & recommendation":
     st.success(f"Top of this scorecard: **{out.index[0]}** (score {out.iloc[0, -1]:.2f}); runner-up: {out.index[1]} ({out.iloc[1, -1]:.2f}).")
     st.plotly_chart(px.bar(out["Overall rank score (lower = better)"], title="Overall rank score (lower = better)").update_layout(showlegend=False),
                     width="stretch")
+    with st.expander("Notebook scorecard (Colab) for comparison"):
+        nbsc = load_csv("scorecard.csv", index_col=0).sort_values("Overall rank score (lower = better)")
+        st.dataframe(nbsc.style.format("{:.3f}"), width="stretch")
+        st.caption("The notebook picks each bank's best strategy by its test-period Sharpe and includes the circular 'Max-Sharpe weight' criterion, "
+                   "so it is slightly flattering to the rules. The scorecard above fixes both, which is why Federal Bank's lead is a little larger there.")
     st.caption("Treat a gap of less than about 0.3 between banks as a near tie and check how the order changes when you change the weights.")
 
 # ==============================================================================================
@@ -629,3 +707,178 @@ elif page == "Fundamentals & ML":
                        .add_hline(y=float(m["Baseline"].iloc[0]), line_dash="dash").update_yaxes(range=[0, 1]), width="stretch")
         st.caption("Dashed line = accuracy from always guessing the majority class. LN and Average methods give almost the same results, "
                    "so the choice of return method does not change the conclusion.")
+
+# ==============================================================================================
+# 9. Portfolio analytics: 10 large-cap stocks (monthly data) - Himesh's portfolio analysis
+# ==============================================================================================
+elif page == "Portfolio analytics (10 stocks)":
+    st.title("Portfolio analytics: 10 large-cap stocks")
+    st.caption("Monthly closing prices, Aug 2021 to Jul 2026 (59 monthly returns). Simple monthly returns; annual return = monthly mean x 12, "
+               "annual SD = monthly SD x sqrt(12). Risk-free rate is set in the sidebar. Risk, return and optimisation tabs are computed live "
+               "from the prices (same method as the Colab notebook); the model and strategy tabs show results from the Excel workbook.")
+    rf_a = st.sidebar.number_input("Risk-free rate (annual)", 0.0, 0.15, 0.058, 0.002, format="%.3f")
+    rf_m = rf_a / 12
+    IA = "iapm/"
+    pm = load_csv(IA + "prices_monthly.csv", index_col=0, parse_dates=True)
+    R = pm.pct_change().dropna()
+    STK = list(R.columns)
+    mu_m, cov_m = R.mean().values, R.cov().values
+    t1, t2, t3, t4, t5 = st.tabs(["Risk & return", "Optimisation", "CAPM & factor models", "Strategies & rebalancing", "Report & code"])
+
+    with t1:
+        summ = pd.DataFrame({"Monthly mean": R.mean(), "Monthly SD": R.std(), "Annual return": R.mean() * 12,
+                             "Annual SD": R.std() * np.sqrt(12)})
+        summ["Sharpe (annual)"] = (summ["Annual return"] - rf_a) / summ["Annual SD"]
+        st.subheader("Individual stocks")
+        st.dataframe(summ.style.format("{:.4f}", subset=["Monthly mean", "Monthly SD"]).format("{:.2%}", subset=["Annual return", "Annual SD"])
+                     .format("{:.2f}", subset=["Sharpe (annual)"]), width="stretch")
+        best, worst = summ["Sharpe (annual)"].idxmax(), summ["Sharpe (annual)"].idxmin()
+        st.caption(f"{int((summ['Annual return'] > 0).sum())} of {len(STK)} stocks have a positive annual return. Best risk-adjusted: "
+                   f"**{best}** (Sharpe {summ.loc[best, 'Sharpe (annual)']:.2f}); weakest: **{worst}** ({summ.loc[worst, 'Sharpe (annual)']:.2f}).")
+        a, b = st.columns(2)
+        cum = (1 + R).cumprod() - 1
+        a.plotly_chart(px.line(cum, title="Cumulative returns").update_layout(legend_title="", yaxis_tickformat=".0%"), width="stretch")
+        wi = (1 + R).cumprod()
+        dd = wi / wi.cummax() - 1
+        b.plotly_chart(px.line(dd, title="Drawdown").update_layout(legend_title="", yaxis_tickformat=".0%"), width="stretch")
+        st.subheader("Downside risk (95%, monthly)")
+        alpha = 0.05
+        down = pd.DataFrame(index=STK)
+        down["Semi-deviation"] = R[R < 0].std()
+        down["Historical VaR 95%"] = R.quantile(alpha)
+        down["CVaR 95%"] = [R[c][R[c] <= R[c].quantile(alpha)].mean() for c in STK]
+        down["Max drawdown"] = dd.min()
+        st.dataframe(down.style.format("{:.2%}"), width="stretch")
+        st.caption("CVaR is always worse than VaR; a big gap between them signals fat-tailed, crash-prone behaviour.")
+        c1, c2 = st.columns(2)
+        c1.plotly_chart(px.imshow(R.corr(), text_auto=".2f", color_continuous_scale="RdBu_r", zmin=-1, zmax=1, title="Correlation of monthly returns"),
+                        width="stretch")
+        c2.plotly_chart(px.box(R.melt(var_name="Stock", value_name="Monthly return"), x="Stock", y="Monthly return", title="Return distribution")
+                        .update_layout(yaxis_tickformat=".0%"), width="stretch")
+        corr = R.corr().where(np.triu(np.ones((len(STK), len(STK)), dtype=bool), 1))
+        pairs = corr.stack()
+        st.caption(f"Average pairwise correlation {pairs.mean():.2f}. Most correlated pair: {pairs.idxmax()[0]} & {pairs.idxmax()[1]} ({pairs.max():.2f}); "
+                   f"least correlated: {pairs.idxmin()[0]} & {pairs.idxmin()[1]} ({pairs.min():.2f}).")
+        dist = pd.DataFrame({"Mean": R.mean(), "SD": R.std(), "Variance": R.var(), "Skewness": R.skew(), "Excess kurtosis": R.kurt()})
+        st.subheader("Distribution statistics (monthly)")
+        st.dataframe(dist.style.format("{:.4f}"), width="stretch")
+
+    with t2:
+        n = len(STK)
+        w0 = np.repeat(1 / n, n)
+        bnds, cons = [(0, 1)] * n, [{"type": "eq", "fun": lambda w: w.sum() - 1}]
+        def _stats(w):
+            r_, s_ = float(w @ mu_m), float(np.sqrt(w @ cov_m @ w))
+            return r_, s_, (r_ - rf_m) / s_
+        w_max = np.clip(minimize(lambda w: -_stats(w)[2], w0, bounds=bnds, constraints=cons, method="SLSQP", options={"ftol": 1e-12, "maxiter": 500}).x, 0, 1)
+        w_min = np.clip(minimize(lambda w: w @ cov_m @ w, w0, bounds=bnds, constraints=cons, method="SLSQP", options={"ftol": 1e-12, "maxiter": 500}).x, 0, 1)
+        w_max, w_min = w_max / w_max.sum(), w_min / w_min.sum()
+        # random long-only portfolios (seed 42, as in the notebook)
+        rw = np.random.RandomState(42).random_sample((10000, n))      # same draws as np.random.seed(42) + np.random.random() in the notebook
+        rw /= rw.sum(axis=1, keepdims=True)
+        rr, rs = rw @ mu_m, np.sqrt(np.einsum("ij,jk,ik->i", rw, cov_m, rw))
+        rsh = (rr - rf_m) / rs
+        bi = int(np.argmax(rsh))
+        # efficient frontier
+        tmin = float(w_min @ mu_m)
+        targets = np.linspace(tmin, mu_m.max(), 40)
+        fr, fw = [], []
+        for t in targets:
+            c2 = cons + [{"type": "eq", "fun": lambda w, t=t: w @ mu_m - t}]
+            res = minimize(lambda w: w @ cov_m @ w, w_min, bounds=bnds, constraints=c2, method="SLSQP", options={"ftol": 1e-12, "maxiter": 500})
+            if res.success:
+                fr.append((np.sqrt(res.x @ cov_m @ res.x), t)); fw.append(np.clip(res.x, 0, 1))
+        fr = np.array(fr)
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(x=rs, y=rr, mode="markers", name="10,000 random portfolios", opacity=0.45,
+                                 marker=dict(size=4, color=rsh, colorscale="Viridis", showscale=True, colorbar=dict(title="Sharpe"))))
+        fig.add_trace(go.Scatter(x=fr[:, 0], y=fr[:, 1], mode="lines", name="Efficient frontier", line=dict(color="red", width=3)))
+        fig.add_trace(go.Scatter(x=[rs[bi]], y=[rr[bi]], mode="markers", name="Best random", marker=dict(size=14, symbol="star", color="gold", line=dict(width=1, color="black"))))
+        for nm, w, sym in [("Max Sharpe", w_max, "star"), ("Min variance", w_min, "diamond")]:
+            r_, s_, _ = _stats(w)
+            fig.add_trace(go.Scatter(x=[s_], y=[r_], mode="markers", name=nm, marker=dict(size=15, symbol=sym, line=dict(width=1, color="black"))))
+        fig.add_trace(go.Scatter(x=R.std(), y=R.mean(), mode="markers+text", text=STK, textposition="top center", name="Single stocks", marker=dict(size=7, color="grey")))
+        fig.update_layout(title="Risk vs return (monthly)", xaxis_title="Monthly SD", yaxis_title="Monthly return", xaxis_tickformat=".1%", yaxis_tickformat=".1%", height=560,
+                          legend=dict(orientation="h", yanchor="top", y=-0.18, x=0))
+        st.plotly_chart(fig, width="stretch")
+        st.caption(f"Best random portfolio reaches a monthly Sharpe of {rsh[bi]:.3f}; the exact optimiser reaches {_stats(w_max)[2]:.3f}. "
+                   "Random search shows the opportunity set; the exact optimiser gives the true efficient portfolios.")
+        opt = pd.DataFrame({"Max Sharpe": w_max, "Min variance": w_min}, index=STK)
+        ost = pd.DataFrame({nm: {"Annual return": _stats(w)[0] * 12, "Annual SD": _stats(w)[1] * np.sqrt(12),
+                                 "Sharpe (annual)": (_stats(w)[0] * 12 - rf_a) / (_stats(w)[1] * np.sqrt(12))} for nm, w in [("Max Sharpe", w_max), ("Min variance", w_min)]}).T
+        a, b = st.columns(2)
+        a.plotly_chart(px.bar(opt, barmode="group", title="Optimal portfolio weights").update_layout(yaxis_tickformat=".0%", legend_title="", xaxis_title=""), width="stretch")
+        b.subheader("Statistics (annualised)")
+        b.dataframe(ost.style.format("{:.2%}", subset=["Annual return", "Annual SD"]).format("{:.2f}", subset=["Sharpe (annual)"]), width="stretch")
+        b.dataframe(opt.style.format("{:.1%}"), width="stretch")
+        top = opt["Max Sharpe"].sort_values(ascending=False)
+        st.caption("Max Sharpe concentrates in " + ", ".join(f"{k} ({v:.1%})" for k, v in top[top > 0.01].items()) +
+                   "; stocks with about 0 weight add little return per unit of risk. Min variance spreads across low-volatility, low-correlation stocks.")
+        fwdf = pd.DataFrame(np.array(fw), columns=STK, index=np.round(fr[:, 0] * 100, 2))
+        fwdf.index.name = "Monthly risk (%)"
+        st.plotly_chart(px.area(fwdf, title="Efficient frontier: weight transition (low risk to high return)").update_layout(legend_title="", yaxis_tickformat=".0%"), width="stretch")
+
+    with t3:
+        st.caption("Results from the Excel workbook (CAPM, Fama-French 3-factor and 5-factor regressions on monthly excess returns).")
+        capm = load_csv(IA + "capm.csv")
+        st.subheader("CAPM")
+        st.dataframe(capm.set_index("Stock").style.format({c: "{:.3f}" for c in ["Beta"]}).format("{:.2%}", subset=["Actual return", "Risk-free", "Market return", "CAPM expected return", "Excess return", "Alpha"]), width="stretch")
+        st.plotly_chart(px.bar(capm, x="Stock", y="Alpha", color="Verdict", title="CAPM alpha (annual): positive = underpriced",
+                               color_discrete_map={"Underpriced": "#2e7d32", "Overpriced": "#b71c1c"}).update_layout(yaxis_tickformat=".0%"), width="stretch")
+        a, b = st.columns(2)
+        a.subheader("Fama-French 3-factor")
+        a.dataframe(load_csv(IA + "ff3.csv").set_index("Stock").style.format("{:.3f}", subset=["RF", "Mkt-Rf beta", "SMB beta", "HML beta"])
+                    .format("{:.2%}", subset=["Annual expected return", "Actual return", "Alpha"]).format("{:.4f}", subset=["Monthly expected"]), width="stretch")
+        b.subheader("Fama-French 5-factor")
+        b.dataframe(load_csv(IA + "ff5.csv").set_index("Stock").drop(columns=["Error"]).style.format("{:.3f}", subset=["Intercept", "Mkt-Rf beta", "SMB beta", "HML beta", "RMW beta", "CMA beta"])
+                    .format("{:.2%}", subset=["Annual expected return", "Actual return", "Alpha"]).format("{:.4f}", subset=["Monthly expected"]), width="stretch")
+        emh = load_csv(IA + "s3_emh.csv")
+        st.plotly_chart(px.bar(emh.melt(id_vars="Stock", value_vars=["CAPM alpha", "FF3 alpha", "FF5 alpha"], var_name="Model", value_name="Alpha"),
+                               x="Stock", y="Alpha", color="Model", barmode="group", title="Annual alpha by model").update_layout(yaxis_tickformat=".0%"), width="stretch")
+        st.subheader("Efficient-market check (|alpha| above 5% = anomaly)")
+        st.dataframe(emh.set_index("Stock").style.format("{:.2%}", subset=["CAPM alpha", "FF3 alpha", "FF5 alpha", "Avg |alpha|"]), width="stretch")
+
+    with t4:
+        st.caption("Results from the Excel workbook: model-based keep/drop decision, rebalanced portfolios and strategy screens.")
+        reb = load_csv(IA + "rebalance_decision.csv").set_index("Stock")
+        st.subheader("Rebalancing decision")
+        st.dataframe(reb.style.format("{:.2%}", subset=[c for c in reb.columns if c not in ("Undervalued votes", "Overvalued votes", "Decision")])
+                     .map(lambda v: "background-color: #c8e6c9" if v == "Keep" else ("background-color: #ffcdd2" if v == "Drop" else "")), width="stretch")
+        rp = load_csv(IA + "rebalance_portfolios.csv").set_index("Portfolio")
+        st.dataframe(rp.style.format({"Return": "{:.2%}", "Rf": "{:.2%}", "SD": "{:.2%}", "Sharpe": "{:.2f}"}), width="stretch")
+        st.subheader("Strategy screens")
+        pa = load_csv(IA + "s3_passive_active.csv").set_index("Strategy")
+        st.dataframe(pa.style.format({"Return": "{:.2%}", "Risk (SD)": "{:.2%}", "Sharpe": "{:.2f}"}), width="stretch")
+        sty, fac = load_csv(IA + "s3_style.csv"), load_csv(IA + "s3_factor.csv")
+        lv, mo, esg = load_csv(IA + "s3_lowvol.csv"), load_csv(IA + "s3_momentum.csv"), load_csv(IA + "s3_esg.csv")
+        s_tabs = st.tabs(["Value / growth", "Factor", "Low volatility", "Momentum", "ESG", "Composite"])
+        with s_tabs[0]:
+            st.dataframe(sty.set_index("Stock").style.format({"HML beta (FF5)": "{:.3f}", "Actual return": "{:.2%}"}), width="stretch")
+        with s_tabs[1]:
+            st.dataframe(fac.set_index("Stock").style.format("{:.3f}", subset=["Size beta (SMB)", "Value beta (HML)", "Quality beta (RMW)", "Composite factor score"]), width="stretch")
+        with s_tabs[2]:
+            st.dataframe(lv.set_index("Stock").style.format({"Annual SD": "{:.2%}", "Annual return": "{:.2%}"}), width="stretch")
+            sm_ = load_csv(IA + "s3_summary.csv").set_index("Item")
+            st.caption("Low-vol group average return: " + str(sm_.loc["Avg. Return — Low-Vol group", "Value"])[:6] + "; high-vol group: " + str(sm_.loc["Avg. Return — High-Vol group", "Value"])[:7])
+        with s_tabs[3]:
+            st.dataframe(mo.set_index("Stock").style.format({"Trailing 6M return": "{:.2%}"}), width="stretch")
+        with s_tabs[4]:
+            st.dataframe(esg.set_index("Stock"), width="stretch")
+            st.caption("ESG scores are an assumption made in the workbook, not data from a rating agency.")
+        with s_tabs[5]:
+            comp = load_csv(IA + "s3_composite.csv").set_index("Stock")
+            st.dataframe(comp.style.format("{:.3f}", subset=["Factor score", "Low-vol score", "Momentum score", "Composite score"]).format("{:.1%}", subset=["Strategy weight"]), width="stretch")
+            st.plotly_chart(px.bar(comp["Strategy weight"], title="Strategy-aligned portfolio weights").update_layout(yaxis_tickformat=".0%", showlegend=False), width="stretch")
+            cmp_ = load_csv(IA + "s3_compare.csv").set_index("Metric")
+            st.dataframe(cmp_.style.format("{:.3f}"), width="stretch")
+
+    with t5:
+        st.subheader("Report and code")
+        st.write("The Word report has every chart with its interpretation (sections 1 to 15). The notebook is in the `notebooks` folder of the repository.")
+        _doc = DATA / "iapm" / "Himesh_FA_Portfolio_Analysis.docx"
+        if _doc.exists():
+            st.download_button("Download the Word report", _doc.read_bytes(), file_name="Himesh_FA_Portfolio_Analysis.docx",
+                               mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        st.download_button("Download monthly prices (CSV)", pm.to_csv().encode(), file_name="prices_monthly.csv", mime="text/csv")
+        st.markdown("**Method:** simple monthly returns; historical mean and covariance; long-only, fully-invested portfolios; "
+                    "max-Sharpe and minimum-variance solved with a constrained optimiser; 10,000 random portfolios (seed 42) for the opportunity set.")
