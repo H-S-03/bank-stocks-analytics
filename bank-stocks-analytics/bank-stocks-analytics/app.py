@@ -223,8 +223,6 @@ st.sidebar.markdown("**Group members**  \nHarshita Jain  \nHimesh Singhi  \nPrey
 _NOTE = {
     "Lag model (short vs long run)": "These lag-model results were estimated in Colab on **Jan 2021 onward** data (Nifty Bank, USD/INR, crude and VIX "
                                      "are not in the NSE price file). The price-history toggle does not change this page.",
-    "Scorecard & recommendation": "The scorecard combines the Jan 2021 onward market results with the annual fundamentals. "
-                                  "The price-history toggle does not change this page.",
     "Fundamentals & ML": "This page uses annual (financial-year) bank data, which does not depend on the daily price history. "
                          "The price-history toggle does not change it.",
 }
@@ -515,7 +513,26 @@ elif page == "Algo trading":
 # ==============================================================================================
 elif page == "Scorecard & recommendation":
     st.title("Scorecard: which bank to recommend?")
-    sc = load_csv("scorecard.csv", index_col=0)
+    sc = load_csv("scorecard.csv", index_col=0).copy()   # Nifty Bank beta and fundamentals come from the notebooks (fixed)
+    rf = st.sidebar.number_input("Risk-free rate", 0.0, 0.15, 0.065, 0.005, format="%.3f")
+    # Price-based criteria are recomputed live for the price history selected in the sidebar
+    r_sm = px_all.pct_change().dropna()
+    live = pd.DataFrame(index=BANKS)
+    live["Sharpe (buy&hold)"] = [(r_sm[b].mean() * TD - rf) / (r_sm[b].std() * np.sqrt(TD)) for b in BANKS]
+    live["Max drawdown"] = [max_drawdown(r_sm[b]) for b in BANKS]
+    bt, _ = backtest(10, 26, 0.001, "2023-12-29", rf, FULL)
+    oos = []
+    for b in BANKS:   # strategy is picked on TRAIN data (up to 2023), its TEST Sharpe is used
+        tr = bt[(bt.Bank == b) & (bt.Period == "Train") & (bt.Strategy != "Buy & hold")].sort_values("Sharpe", ascending=False)
+        te = bt[(bt.Bank == b) & (bt.Period == "Test")].set_index("Strategy")
+        oos.append(te.loc[tr.iloc[0]["Strategy"], "Sharpe"])
+    live["Best-strategy OOS Sharpe"] = oos
+    live["Max-Sharpe weight"] = optimise(r_sm.mean().values * TD, r_sm.cov().values * TD, rf, 1.0)[2]
+    for c in live.columns:
+        sc[c] = live[c]
+    st.info(f"Price history in use: **{px_all.index[0].date()} to {px_all.index[-1].date()}**. Sharpe, max drawdown, strategy out-of-sample Sharpe "
+            "(strategy chosen on data up to 2023, judged after) and max-Sharpe weight are recomputed for this period. "
+            "Nifty Bank beta and fundamentals are fixed notebook results (Jan 2021 onward / annual data).")
     crit = [c for c in sc.columns if not c.startswith("Overall")]
     lower_better = ["Nifty Bank beta (long-run)"]
     st.caption("Each criterion is ranked 1 (best) to 6 and the ranks are averaged using the weights below. Set a weight to 0 to drop a "
