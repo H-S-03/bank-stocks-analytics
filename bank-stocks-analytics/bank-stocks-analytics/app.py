@@ -25,13 +25,20 @@ TD = 252  # trading days per year
 # Data loading
 # ----------------------------------------------------------------------------------------------
 @st.cache_data
-def load_prices():
-    return pd.read_csv(DATA / "prices_daily.csv", index_col=0, parse_dates=True)
+def load_prices(full):
+    """full=False: project period (Jan 2021 onward). full=True: all history where every bank has a price."""
+    if not full:
+        return pd.read_csv(DATA / "prices_daily.csv", index_col=0, parse_dates=True)
+    d = pd.read_csv(DATA / "prices_full.csv", index_col=0, parse_dates=True)
+    return d.ffill(limit=3).dropna(how="any")
 
 
 @st.cache_data
-def load_volume():
-    return pd.read_csv(DATA / "volume_daily.csv", index_col=0, parse_dates=True)
+def load_volume(full):
+    if not full:
+        return pd.read_csv(DATA / "volume_daily.csv", index_col=0, parse_dates=True)
+    d = pd.read_csv(DATA / "volume_full.csv", index_col=0, parse_dates=True)
+    return d.reindex(load_prices(True).index).ffill(limit=3)
 
 
 @st.cache_data
@@ -39,8 +46,13 @@ def load_csv(name, **kw):
     return pd.read_csv(DATA / name, **kw)
 
 
-px_all = load_prices()
-vol_all = load_volume()
+st.sidebar.title("📈 Bank Stocks Analytics")
+HIST = st.sidebar.radio("Price history", ["Project period (Jan 2021 onward)", "Full history (Jul 2017 onward)"],
+                        help="The assignment uses Jan 2021 onward. Full history starts when AU Small Finance Bank was listed "
+                             "and adds the 2018 IL&FS crisis and the 2020 COVID crash.")
+FULL = HIST.startswith("Full")
+px_all = load_prices(FULL)
+vol_all = load_volume(FULL)
 BANKS = list(px_all.columns)
 
 # ----------------------------------------------------------------------------------------------
@@ -145,7 +157,7 @@ def trade_stats(pos, net):
 
 
 @st.cache_data
-def backtest(short_ma, long_ma, cost, train_end, rf):
+def backtest(short_ma, long_ma, cost, train_end, rf, full):
     """Back-test every strategy on every bank. Next-day execution, cost on each position change."""
     r_all = px_all.pct_change().dropna()
     rows, curves = [], {}
@@ -169,7 +181,6 @@ COST_ZERO = 0.0
 # ----------------------------------------------------------------------------------------------
 # Sidebar
 # ----------------------------------------------------------------------------------------------
-st.sidebar.title("📈 Bank Stocks Analytics")
 page = st.sidebar.radio(
     "Page",
     ["Overview", "As-Is market view", "Portfolio optimisation", "Economic events",
@@ -326,11 +337,12 @@ elif page == "Portfolio optimisation":
 elif page == "Economic events":
     st.title("Impact of economic events on the bank portfolio")
     st.caption("Equal-weight portfolio of the selected banks, daily rebalanced. Day 0 = first trading day on or after the event date. "
-               "The event table is editable - add or correct events and dates (verify them against a news source before presenting).")
+               "The event table is editable - add or correct events and dates (verify them against a news source before presenting). "
+               "Events before 2021 appear only when 'Full history' is selected in the sidebar.")
     default = pd.DataFrame({
-        "Event": ["COVID second wave peak", "Russia invades Ukraine", "RBI surprise repo hike", "Adani-Hindenburg report",
+        "Event": ["IL&FS default shock", "Yes Bank moratorium", "COVID crash (lockdown)", "COVID second wave peak", "Russia invades Ukraine", "RBI surprise repo hike", "Adani-Hindenburg report",
                   "SVB collapse", "India general election result", "RBI first repo cut of cycle", "US reciprocal tariffs announced"],
-        "Date": pd.to_datetime(["2021-04-12", "2022-02-24", "2022-05-04", "2023-01-24", "2023-03-10", "2024-06-04", "2025-02-07", "2025-04-02"]),
+        "Date": pd.to_datetime(["2018-09-21", "2020-03-06", "2020-03-23", "2021-04-12", "2022-02-24", "2022-05-04", "2023-01-24", "2023-03-10", "2024-06-04", "2025-02-07", "2025-04-02"]),
     })
     ev = st.data_editor(default, num_rows="dynamic", width="stretch",
                         column_config={"Date": st.column_config.DateColumn("Date")})
@@ -411,7 +423,7 @@ elif page == "Algo trading":
     short_ma = st.sidebar.slider("Short MA", 5, 30, 10)
     long_ma = st.sidebar.slider("Long MA", 15, 100, 26)
     train_end = st.sidebar.select_slider("Train / test split", options=list(px_all.index.date[250:-120]), value=pd.Timestamp("2023-12-29").date())
-    res, net = backtest(short_ma, long_ma, cost, str(train_end), rf)
+    res, net = backtest(short_ma, long_ma, cost, str(train_end), rf, FULL)
     net.index = pd.to_datetime(net.index)
 
     st.subheader("Step 1 - choose the strategy on TRAIN data only, then judge it on TEST data")
