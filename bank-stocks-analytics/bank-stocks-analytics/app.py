@@ -87,6 +87,23 @@ BANKS = list(px_all.columns)
 # ----------------------------------------------------------------------------------------------
 # Helper functions (same logic as the Colab notebook)
 # ----------------------------------------------------------------------------------------------
+def load_dlm():
+    """Lag-model results for the selected price history. Returns (dlm, koyck, lag_table, matches_selected_period)."""
+    tag = "full" if FULL else "project"
+    if (DATA / f"dlm_results_{tag}.csv").exists():
+        dlm = load_csv(f"dlm_results_{tag}.csv", index_col=0)
+        kk = load_csv(f"koyck_results_{tag}.csv", index_col=0)
+        lags = load_csv(f"dlm_lags_{tag}.csv") if (DATA / f"dlm_lags_{tag}.csv").exists() else None
+        return dlm, kk, lags, True
+    if (DATA / "dlm_results_project.csv").exists():      # fall back to the Jan 2021 results
+        dlm = load_csv("dlm_results_project.csv", index_col=0)
+        kk = load_csv("koyck_results_project.csv", index_col=0)
+        lags = load_csv("dlm_lags_project.csv") if (DATA / "dlm_lags_project.csv").exists() else None
+    else:
+        dlm, kk, lags = load_csv("dlm_results.csv", index_col=0), load_csv("koyck_results.csv", index_col=0), None
+    return dlm, kk, lags, not FULL
+
+
 def returns(prices, method):
     """LN = ln(Pt/Pt-1); Avg = simple return Pt/Pt-1 - 1."""
     return np.log(prices / prices.shift(1)).dropna() if method == "LN" else prices.pct_change().dropna()
@@ -221,8 +238,6 @@ st.sidebar.markdown("**Group members**  \nHarshita Jain  \nHimesh Singhi  \nPrey
 
 # These three pages show notebook results, so the price-history toggle does not change them.
 _NOTE = {
-    "Lag model (short vs long run)": "These lag-model results were estimated in Colab on **Jan 2021 onward** data (Nifty Bank, USD/INR, crude and VIX "
-                                     "are not in the NSE price file). The price-history toggle does not change this page.",
     "Fundamentals & ML": "This page uses annual (financial-year) bank data, which does not depend on the daily price history. "
                          "The price-history toggle does not change it.",
 }
@@ -422,23 +437,45 @@ elif page == "Economic events":
 # ==============================================================================================
 elif page == "Lag model (short vs long run)":
     st.title("Distributed lag model: short-run and long-run dependence")
-    st.markdown(
-        "Daily bank return regressed on lags of Nifty Bank, USD/INR, crude and India VIX (all LN changes). "
-        "Lag length chosen by BIC, Newey-West standard errors. **Short-run effect** = lag-0 coefficient; "
-        "**long-run effect** = sum of all lag coefficients. The Koyck model gives lambda and the mean lag."
-    )
-    dlm = load_csv("dlm_results.csv", index_col=0)
-    kk = load_csv("koyck_results.csv", index_col=0)
+    dlm, kk, lags, exact = load_dlm()
+    new_model = "Horizon (lags)" in dlm.columns
+    if not exact:
+        st.warning("Lag-model results for the full history have not been added yet, so this page shows the **Jan 2021 onward** results.")
+    if new_model:
+        h = int(dlm["Horizon (lags)"].iloc[0])
+        st.markdown(
+            f"Daily bank return regressed on **lags 0 to {h}** of USD/INR, crude oil and India VIX (all LN changes), with the same-day Nifty Bank "
+            f"return as a market control. Newey-West standard errors. **Short-run effect** = lag-0 coefficient; **long-run effect** = sum of lags 0 to {h}. "
+            f"A joint test checks whether lags 1 to {h} matter at all. The Koyck model gives lambda and the mean lag.")
+    else:
+        st.markdown(
+            "Daily bank return regressed on lags of Nifty Bank, USD/INR, crude and India VIX (all LN changes). "
+            "Lag length chosen by BIC, Newey-West standard errors. **Short-run effect** = lag-0 coefficient; "
+            "**long-run effect** = sum of all lag coefficients. The Koyck model gives lambda and the mean lag.")
+    st.caption(f"Estimation period: {'Jul 2017 onward' if FULL and exact else 'Jan 2021 onward'}.")
     var = st.selectbox("Variable", ["NiftyBank", "USDINR", "Crude", "IndiaVIX"])
     sr, lr, pv = f"{var} short-run", f"{var} long-run", f"{var} LR p"
-    show = dlm[["Best lag (BIC)", "Adj R2", sr, lr, pv]].copy()
-    show["Significant (5%)"] = np.where(show[pv] < 0.05, "Yes", "No")
-    st.dataframe(show.style.format({"Adj R2": "{:.3f}", sr: "{:.3f}", lr: "{:.3f}", pv: "{:.4f}"}), width="stretch")
+    jp = [c for c in dlm.columns if c.startswith(f"{var} lags") and c.endswith("joint p")]
+    base_cols = [c for c in ["Best lag (BIC)", "Best lag (AIC)", "Adj R2"] if c in dlm.columns]
+    show = dlm[base_cols + [sr, lr, pv] + jp].copy()
+    show["Long-run significant (5%)"] = np.where(show[pv] < 0.05, "Yes", "No")
+    if jp:
+        show["Lagged effects (1+) significant"] = np.where(show[jp[0]] < 0.05, "Yes", "No")
+    fmt = {"Adj R2": "{:.3f}", sr: "{:.3f}", lr: "{:.3f}", pv: "{:.4f}", **{c: "{:.4f}" for c in jp}}
+    st.dataframe(show.style.format(fmt), width="stretch")
     fig = go.Figure()
     fig.add_bar(x=dlm.index, y=dlm[sr], name="Short-run")
     fig.add_bar(x=dlm.index, y=dlm[lr], name="Long-run")
     fig.update_layout(barmode="group", title=f"Sensitivity of each bank to {var}", yaxis_title="Coefficient")
     st.plotly_chart(fig, width="stretch")
+    if lags is not None and var != "NiftyBank":
+        bank_sel = st.selectbox("Bank for lag structure", list(dlm.index))
+        ls = lags[(lags["Bank"] == bank_sel) & (lags["Variable"] == var)]
+        fig2 = px.bar(ls, x="Lag", y="Coef", title=f"{bank_sel}: effect of {var} by lag (days)",
+                      color=np.where(ls["p-value"] < 0.05, "Significant (5%)", "Not significant"),
+                      color_discrete_map={"Significant (5%)": "#b71c1c", "Not significant": "#9aa5b1"})
+        fig2.update_layout(legend_title="")
+        st.plotly_chart(fig2, width="stretch")
     st.subheader(f"Koyck model ({var})")
     k = kk[kk["Variable"] == var].set_index("Bank").drop(columns="Variable")
     st.dataframe(k.style.format("{:.3f}"), width="stretch")
@@ -530,9 +567,14 @@ elif page == "Scorecard & recommendation":
     live["Max-Sharpe weight"] = optimise(r_sm.mean().values * TD, r_sm.cov().values * TD, rf, 1.0)[2]
     for c in live.columns:
         sc[c] = live[c]
+    dlm_s, _, _, beta_exact = load_dlm()
+    if beta_exact and "NiftyBank long-run" in dlm_s.columns:
+        sc["Nifty Bank beta (long-run)"] = dlm_s["NiftyBank long-run"]
+    beta_txt = ("Nifty Bank beta comes from the lag model for this period" if beta_exact
+                else "Nifty Bank beta is the fixed Jan 2021 onward lag-model result")
     st.info(f"Price history in use: **{px_all.index[0].date()} to {px_all.index[-1].date()}**. Sharpe, max drawdown, strategy out-of-sample Sharpe "
-            "(strategy chosen on data up to 2023, judged after) and max-Sharpe weight are recomputed for this period. "
-            "Nifty Bank beta and fundamentals are fixed notebook results (Jan 2021 onward / annual data).")
+            f"(strategy chosen on data up to 2023, judged after) and max-Sharpe weight are recomputed for this period. {beta_txt}; "
+            "fundamentals are annual notebook results.")
     crit = [c for c in sc.columns if not c.startswith("Overall")]
     lower_better = ["Nifty Bank beta (long-run)"]
     st.caption("Each criterion is ranked 1 (best) to 6 and the ranks are averaged using the weights below. Set a weight to 0 to drop a "
