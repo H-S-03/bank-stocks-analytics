@@ -17,6 +17,30 @@ from scipy.optimize import minimize
 
 st.set_page_config(page_title="Bank Stocks Analytics", page_icon="📈", layout="wide")
 
+
+
+def apply_style():
+    """Soft gradient background, card-style metrics and a maroon accent. Adapts to the viewer's light/dark theme."""
+    try:
+        dark = st.context.theme.type == "dark"
+    except Exception:
+        dark = False
+    bg = ("linear-gradient(135deg, #0f172a 0%, #1e293b 100%)" if dark
+          else "linear-gradient(135deg, #fff5f5 0%, #f4f7fb 45%, #e6edf7 100%)")
+    card = "rgba(255,255,255,0.06)" if dark else "rgba(255,255,255,0.80)"
+    st.markdown(
+        f"""<style>
+        .stApp {{ background: {bg}; }}
+        [data-testid="stMetric"] {{ background: {card}; padding: 12px 16px; border-radius: 12px;
+                                   box-shadow: 0 1px 4px rgba(0,0,0,.10); }}
+        h1 {{ border-bottom: 3px solid #b71c1c; padding-bottom: .35rem; }}
+        </style>""",
+        unsafe_allow_html=True,
+    )
+
+
+apply_style()
+
 DATA = Path(__file__).parent / "data"
 TD = 252  # trading days per year
 
@@ -194,6 +218,19 @@ page = st.sidebar.radio(
 st.sidebar.markdown("---")
 st.sidebar.caption("Financial Analytics | SBM-NMIMS | Group 3")
 st.sidebar.markdown("**Group members**  \nHarshita Jain  \nHimesh Singhi  \nPreyansh Parashar")
+
+# These three pages show notebook results, so the price-history toggle does not change them.
+_NOTE = {
+    "Lag model (short vs long run)": "These lag-model results were estimated in Colab on **Jan 2021 onward** data (Nifty Bank, USD/INR, crude and VIX "
+                                     "are not in the NSE price file). The price-history toggle does not change this page.",
+    "Scorecard & recommendation": "The scorecard combines the Jan 2021 onward market results with the annual fundamentals. "
+                                  "The price-history toggle does not change this page.",
+    "Fundamentals & ML": "This page uses annual (financial-year) bank data, which does not depend on the daily price history. "
+                         "The price-history toggle does not change it.",
+}
+if FULL and page in _NOTE:
+    st.info(_NOTE[page])
+
 
 # ==============================================================================================
 # 1. Overview
