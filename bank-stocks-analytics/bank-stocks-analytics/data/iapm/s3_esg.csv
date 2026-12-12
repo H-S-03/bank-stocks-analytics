@@ -1,0 +1,11 @@
+Stock,Sector,ESG score (assumption),Screen
+APOLLO,Healthcare,4,Include
+BAJAJ,Auto & Finance,3,Include
+BHARTI,Telecom,3,Include
+HDFC,Financial Services,4,Include
+HUL,FMCG,5,Include
+LT,Infra / Capital Goods,3,Include
+MARUTI,Automobile,3,Include
+RIL,Energy / Conglomerate,2,Exclude
+TCS,Information Technology,5,Include
+ULTRATEC,Cement,2,Exclude
